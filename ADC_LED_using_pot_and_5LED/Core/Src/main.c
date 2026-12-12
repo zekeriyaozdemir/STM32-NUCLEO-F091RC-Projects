@@ -10,6 +10,7 @@ volatile uint8_t ledControlFlag = 1;
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_ADC_Init(void);
+uint32_t READ_ADC_VALUE(void);
 
 //**Get ADC value function. Get in every ledControlFlag is set.
 volatile uint32_t READ_ADC_VALUE(void)
