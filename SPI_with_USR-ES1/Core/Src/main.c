@@ -1,13 +1,13 @@
 /*
- **************************************************************************************************
- *      Here is the project that W5500 Ethernet connection and communication with using SPI.      *
- **************************************************************************************************
+ *************************************************************************************************
+ *      Here is the project that W5500 Ethernet connection and communication with using SPI.     *
+ *************************************************************************************************
  *
  *                               VDM (Variable Data Length Mode) - W5500
  * -----------------------------------------------------------------------------------------------
  * |                        Address                        |           control register          |
  * -----------------------------------------------------------------------------------------------
- * | 15  14  13  12  11  10  9  8   7  6  5  4  3  2  1  0 | 7     6    5   4    3    2   1   0  |
+ * | 15  14  13  12  11  10  9  8   7  6  5  4  3  2  1  0 |  7    6    5   4    3    2   1   0  |
  * -----------------------------------------------------------------------------------------------
  * |        MSB of address        |      LSB of address    |BSB4 BSB3 BSB2 BSB1 BSB0 RWB OM1 OM0 |
  * -----------------------------------------------------------------------------------------------
@@ -32,14 +32,7 @@ uint8_t IP[4]      = {192, 168, 1, 20};
 uint8_t SUBNET[4]  = {255, 255, 255, 0};
 uint8_t GATEWAY[4] = {0, 0, 0, 0};
 
-uint8_t message[] = "HELLO FROM STM32\r\n";
-uint8_t messageSent = 0;
-
-uint8_t readMAC[6];
-uint8_t readIP[4];
-uint8_t readSUBNET[4];
-uint8_t readGATEWAY[4];
-
+//**Private variables---------------------------
 uint8_t socketStatus;
 uint32_t analogData;
 uint8_t txMessage[32];
@@ -50,7 +43,8 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_SPI1_Init(void);
 static void MX_ADC_Init(void);
-//**Design function prototypes---------------------------
+
+//**Function prototypes---------------------------
 void W5500_Reset(void);
 void W5500_NetworkConfig(void);
 void W5500_SocketConfig(void);
@@ -75,6 +69,7 @@ void W5500_Reset(void)
     HAL_Delay(150);
 }
 
+//**Write function for Transmit process
 void W5500_Write(uint16_t address, uint8_t block, uint8_t *data, uint16_t size)
 {
     uint8_t header[3];
@@ -93,6 +88,7 @@ void W5500_Write(uint16_t address, uint8_t block, uint8_t *data, uint16_t size)
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 }
 
+//**Read function for Receive process
 void W5500_Read(uint16_t address, uint8_t block, uint8_t *data, uint16_t size)
 {
     uint8_t header[3];
@@ -111,6 +107,7 @@ void W5500_Read(uint16_t address, uint8_t block, uint8_t *data, uint16_t size)
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 }
 
+//**Write function for 16-bit Data
 void W5500_Write16(uint16_t address, uint16_t value)
 {
     uint8_t data[2];
@@ -121,6 +118,7 @@ void W5500_Write16(uint16_t address, uint16_t value)
     W5500_Write(address, SOCKET0_BLOCK, data, 2);
 }
 
+//**Read function for 16-bit Data
 uint16_t W5500_Read16(uint16_t address)
 {
     uint8_t data[2];
@@ -130,6 +128,7 @@ uint16_t W5500_Read16(uint16_t address)
     return ((uint16_t)data[0] << 8) | data[1];
 }
 
+//**Taken from outside the project (from distinct resources)
 uint8_t W5500_Send(uint8_t *data, uint16_t size)
 {
     uint16_t txFreeSize;
