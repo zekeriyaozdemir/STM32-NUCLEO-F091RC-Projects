@@ -1,28 +1,54 @@
 
-
-//**include
+//**Includes---------------------------
 #include "main.h"
+#include <stdio.h>
+#include "W5500.h"
 
 
-//**Private variables
+//**Handle type definitions---------------------------
+ADC_HandleTypeDef hadc;
 SPI_HandleTypeDef hspi1;
 HAL_StatusTypeDef spi_status;
 
-uint8_t txData[4];
-uint8_t is_it_work = 0;
-uint8_t test_passed = 0;
-uint8_t transmitted = 0;
+//**Private Variables---------------------------
+uint8_t mode = 0x01;
+uint8_t port[2] = {0x13, 0x88};
+uint8_t MAC[6] = {0x02, 0x08, 0xDC, 0x01, 0x02, 0x03};
+uint8_t IP[4] = {192, 168, 1, 20};
+uint8_t SUBNET[4] = {255, 255, 255, 0};
+uint8_t GATEWAY[4] = {0, 0, 0, 0};
 
+uint8_t message[] = "HELLO FROM STM32\r\n";
+uint8_t messageSent = 0;
 
-//**Function Prototypes
+uint8_t readMAC[6];
+uint8_t readIP[4];
+uint8_t readSUBNET[4];
+uint8_t readGATEWAY[4];
+
+uint8_t socketStatus;
+uint32_t analogData;
+uint8_t txMessage[32];
+int messageLength;
+
+//**Main function prototypes---------------------------
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_SPI1_Init(void);
-void _Reset(void);
-uint8_t isItWork(void);
+static void MX_ADC_Init(void);
+//**Design function prototypes---------------------------
+void W5500_Reset(void);
+void W5500_NetworkConfig(void);
+void W5500_SocketConfig(void);
+void W5500_OpenServer(void);
+void W5500_CheckSocket(void);
+void W5500_Write16(uint16_t address, uint16_t value);
+uint16_t W5500_Read16(uint16_t address);
+uint8_t W5500_Send(uint8_t *data, uint16_t len);
+uint32_t READ_ADC_VALUE(void);
 
 //**Reset function before starting SPI protocol
-void _Reset(void)
+void W5500_Reset(void)
 {
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET); // CS HIGH
 
@@ -35,66 +61,245 @@ void _Reset(void)
     HAL_Delay(150);
 }
 
-//**Check SPI working
-uint8_t isItWork(void)
+void W5500_Write(uint16_t address, uint8_t block, uint8_t *data, uint16_t len)
 {
+    uint8_t header[3];
 
-    uint8_t txData[4] = {0x00, 0x00, 0x00, 0x00};
+    header[0] = (address >> 8) & 0xFF;
+    header[1] = address & 0xFF;
+    header[2] = block | 0x04;
 
-
-    //**Chip Select
+    //**CS HIGH
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
 
-    //**SPI communication
-    spi_status = HAL_SPI_Transmit(&hspi1, txData, 4, 1000);
+    HAL_SPI_Transmit(&hspi1, header, 3, 1000);
+    HAL_SPI_Transmit(&hspi1, data, len, 1000);
 
-    //**Chip Deselect
+    //**CS LOW
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
-
-    //**Check SPI status
-    if (spi_status == HAL_OK)
-      {
-          test_passed = 1;
-      }
-      else
-      {
-          test_passed = 0;
-      }
-
-    return HAL_OK;
 }
 
-//**Main-------------
+void W5500_Read(uint16_t address,
+                uint8_t block,
+                uint8_t *data,
+                uint16_t len)
+{
+    uint8_t header[3];
+
+    header[0] = (address >> 8) & 0xFF;
+    header[1] = address & 0xFF;
+    header[2] = block;
+
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+
+    HAL_SPI_Transmit(&hspi1, header, 3, 1000);
+    HAL_SPI_Receive(&hspi1, data, len, 1000);
+
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+}
+
+void W5500_Write16(uint16_t address, uint16_t value)
+{
+    uint8_t data[2];
+
+    data[0] = (value >> 8) & 0xFF;
+    data[1] = value & 0xFF;
+
+    W5500_Write(address, SOCKET0_BLOCK, data, 2);
+}
+
+uint16_t W5500_Read16(uint16_t address)
+{
+    uint8_t data[2];
+
+    W5500_Read(address, SOCKET0_BLOCK, data, 2);
+
+    return ((uint16_t)data[0] << 8) | data[1];
+}
+
+uint8_t W5500_Send(uint8_t *data, uint16_t len)
+{
+    uint16_t txFreeSize;
+    uint16_t txWritePointer;
+    uint8_t command;
+    uint8_t interruptStatus;
+
+    //**is TCP communication connect?
+    W5500_Read(SN_SR, SOCKET0_BLOCK, &socketStatus, 1);
+
+    if(socketStatus != SOCK_ESTABLISHED)
+        return 0;
+
+    //**is there enough place in TX buffer?
+    uint32_t startTime = HAL_GetTick();
+
+    do
+    {
+        txFreeSize = W5500_Read16(SN_TX_FSR);
+
+        if(HAL_GetTick() - startTime > 1000)
+            return 0;
+
+    } while(txFreeSize < len);
+
+    //**Read the 'write address' of TX Buffer
+    txWritePointer = W5500_Read16(SN_TX_WR);
+
+    //**Write data to the TX Buffer
+    W5500_Write(txWritePointer, SOCKET0_TX_BLOCK, data, len);
+
+    //**upload 'write address'
+    txWritePointer += len;
+
+    W5500_Write16(SN_TX_WR, txWritePointer);
+
+    //**Clear old SEND_OK flag
+    command = SEND_OK;
+    W5500_Write(SN_IR, SOCKET0_BLOCK, &command, 1);
+
+    //**Give SEND command
+    command = SEND_COMMAND;
+    W5500_Write(SN_CR, SOCKET0_BLOCK, &command, 1);
+
+    //**Wait SEND_OK
+    startTime = HAL_GetTick();
+
+    while(1)
+    {
+        W5500_Read(SN_IR, SOCKET0_BLOCK, &interruptStatus, 1);
+
+        if(interruptStatus & SEND_OK)
+        {
+            command = SEND_OK;
+            W5500_Write(SN_IR, SOCKET0_BLOCK, &command, 1);
+
+            return 1;
+        }
+
+        //**TIMEOUT interrupt control
+        if(interruptStatus & 0x08)
+        {
+            command = 0x08;
+            W5500_Write(SN_IR, SOCKET0_BLOCK, &command, 1);
+
+            return 0;
+        }
+
+        if(HAL_GetTick() - startTime > 3000)
+            return 0;
+    }
+}
+
+void W5500_OpenServer(void)
+{
+    uint8_t command = 0x01;
+
+    //**OPEN command
+    W5500_Write(0x0001, SOCKET0_BLOCK, &command, 1);
+
+    //**Wait until SOCK_INIT
+    do
+    {
+        W5500_CheckSocket();
+    }
+    while (socketStatus != 0x13);
+
+    command = 0x02;
+
+    //**LISTEN command
+    W5500_Write(0x0001, SOCKET0_BLOCK, &command, 1);
+
+    //**Wait until SOCK_LISTEN
+    do
+    {
+        W5500_CheckSocket();
+    }
+    while (socketStatus != 0x14);
+}
+
+void W5500_CheckSocket(void)
+{
+    W5500_Read(
+        0x0003,
+        SOCKET0_BLOCK,
+        &socketStatus,
+        1
+    );
+}
+
+
+
+//**Read ADC value and return that value to the main
+uint32_t READ_ADC_VALUE(void)
+{
+    uint32_t value;
+
+    HAL_ADC_Start(&hadc);
+    HAL_ADC_PollForConversion(&hadc, 1000);
+
+    value = HAL_ADC_GetValue(&hadc);
+
+    HAL_ADC_Stop(&hadc);
+
+    return value;
+}
+
+
+//**main-------------------
 int main(void)
 {
 
-  //**Reset of all peripherals, Initializes the Flash interface and the Systick. */
   HAL_Init();
   SystemClock_Config();
   MX_GPIO_Init();
-
-  //**SPI initializing
   MX_SPI1_Init();
+  MX_ADC_Init();
 
   //**Reset before starting
-  _Reset();
+  W5500_Reset();
 
-  //**Check is it work or not?
-  is_it_work = isItWork();
+  //**Network Configuration
+  W5500_NetworkConfig();
 
-  if (is_it_work == HAL_OK)
+  //**Configure Socket 0
+  W5500_SocketConfig();
+
+  //**Open TCP Server
+  W5500_OpenServer();
+
+
+  uint32_t lastSendTime = 0;
+
+  while(1)
   {
-      transmitted = 1;
-  }
-  else
-  {
-	  transmitted = 0;
+      W5500_CheckSocket();
+
+      if(socketStatus == SOCK_ESTABLISHED)
+      {
+          if(HAL_GetTick() - lastSendTime >= 250)
+          {
+              lastSendTime = HAL_GetTick();
+
+              //**Read ADC value
+              analogData = READ_ADC_VALUE();
+
+              //**Convert ADC value to the text
+              messageLength = snprintf(
+                  (char*)txMessage,
+                  sizeof(txMessage),
+                  "ADC: %lu\r\n",
+                  (unsigned long)analogData
+              );
+
+              //**Convey over the TCP
+              if(messageLength > 0 && messageLength < sizeof(txMessage))
+              {
+                  W5500_Send(txMessage, messageLength);
+              }
+          }
+      }
   }
 
-  while (1)
-  {
-	  //**Do Nothing
-  }
 }
 
 //**System Clock Configuration
@@ -123,10 +328,42 @@ void SystemClock_Config(void)
   }
 }
 
+//**ADC Initialization Function
+static void MX_ADC_Init(void)
+{
+  ADC_ChannelConfTypeDef sConfig = {0};
+
+  hadc.Instance = ADC1;
+  hadc.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;
+  hadc.Init.Resolution = ADC_RESOLUTION_12B;
+  hadc.Init.DataAlign = ADC_DATAALIGN_RIGHT;
+  hadc.Init.ScanConvMode = ADC_SCAN_DIRECTION_FORWARD;
+  hadc.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
+  hadc.Init.LowPowerAutoWait = DISABLE;
+  hadc.Init.LowPowerAutoPowerOff = DISABLE;
+  hadc.Init.ContinuousConvMode = ENABLE;
+  hadc.Init.DiscontinuousConvMode = DISABLE;
+  hadc.Init.ExternalTrigConv = ADC_SOFTWARE_START;
+  hadc.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_NONE;
+  hadc.Init.DMAContinuousRequests = DISABLE;
+  hadc.Init.Overrun = ADC_OVR_DATA_PRESERVED;
+  if (HAL_ADC_Init(&hadc) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  sConfig.Channel = ADC_CHANNEL_0;
+  sConfig.Rank = ADC_RANK_CHANNEL_NUMBER;
+  sConfig.SamplingTime = ADC_SAMPLETIME_55CYCLES_5;
+  if (HAL_ADC_ConfigChannel(&hadc, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
 //**SPI1 Initialization Function
 static void MX_SPI1_Init(void)
 {
-  /* SPI1 parameter configuration*/
   hspi1.Instance = SPI1;
   hspi1.Init.Mode = SPI_MODE_MASTER;
   hspi1.Init.Direction = SPI_DIRECTION_2LINES;
@@ -152,20 +389,38 @@ static void MX_GPIO_Init(void)
 {
   GPIO_InitTypeDef GPIO_InitStruct = {0};
 
-  /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
-  /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5|GPIO_PIN_6, GPIO_PIN_SET);
 
-  /*Configure GPIO pins : PB5 PB6 */
   GPIO_InitStruct.Pin = GPIO_PIN_5|GPIO_PIN_6;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 }
+
+//**Network configuration
+void W5500_NetworkConfig(void)
+{
+	//**W5500_Write(uint16_t address, uint8_t block, uint8_t *data, uint16_t len)
+    W5500_Write(0x0001, 0x00, GATEWAY, 4);
+    W5500_Write(0x0005, 0x00, SUBNET, 4);
+    W5500_Write(0x0009, 0x00, MAC, 6);
+    W5500_Write(0x000F, 0x00, IP, 4);
+}
+
+//**Socket configuration
+void W5500_SocketConfig(void)
+{
+    //**TCP Mode
+    W5500_Write(0x0000, SOCKET0_BLOCK, &mode, 1);
+
+    //**Port 5000
+    W5500_Write(0x0004, SOCKET0_BLOCK, port, 2);
+}
+
 
 //**This function is executed in case of error occurrence.
 void Error_Handler(void)
