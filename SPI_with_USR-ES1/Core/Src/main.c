@@ -1,3 +1,19 @@
+/*
+ **************************************************************************************************
+ *      Here is the project that W5500 Ethernet connection and communication with using SPI.      *
+ **************************************************************************************************
+ *
+ *                               VDM (Variable Data Length Mode) - W5500
+ * -----------------------------------------------------------------------------------------------
+ * |                        Address                        |           control register          |
+ * -----------------------------------------------------------------------------------------------
+ * | 15  14  13  12  11  10  9  8   7  6  5  4  3  2  1  0 | 7     6    5   4    3    2   1   0  |
+ * -----------------------------------------------------------------------------------------------
+ * |        MSB of address        |      LSB of address    |BSB4 BSB3 BSB2 BSB1 BSB0 RWB OM1 OM0 |
+ * -----------------------------------------------------------------------------------------------
+ * */
+
+
 
 //**Includes---------------------------
 #include "main.h"
@@ -10,12 +26,10 @@ ADC_HandleTypeDef hadc;
 SPI_HandleTypeDef hspi1;
 HAL_StatusTypeDef spi_status;
 
-//**Private Variables---------------------------
-uint8_t mode = 0x01;
-uint8_t port[2] = {0x13, 0x88};
-uint8_t MAC[6] = {0x02, 0x08, 0xDC, 0x01, 0x02, 0x03};
-uint8_t IP[4] = {192, 168, 1, 20};
-uint8_t SUBNET[4] = {255, 255, 255, 0};
+//**Network IDs---------------------------
+uint8_t MAC[6]     = {0x02, 0x08, 0xDC, 0x01, 0x02, 0x03};
+uint8_t IP[4]      = {192, 168, 1, 20};
+uint8_t SUBNET[4]  = {255, 255, 255, 0};
 uint8_t GATEWAY[4] = {0, 0, 0, 0};
 
 uint8_t message[] = "HELLO FROM STM32\r\n";
@@ -47,42 +61,39 @@ uint16_t W5500_Read16(uint16_t address);
 uint8_t W5500_Send(uint8_t *data, uint16_t len);
 uint32_t READ_ADC_VALUE(void);
 
-//**Reset function before starting SPI protocol
+//**Reset function before starting SPI protocol | CS and RST are Active LOW pins
 void W5500_Reset(void)
 {
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET); // CS HIGH
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);   //**CS HIGH (Chip Select)
 
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_RESET); // RESET LOW
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_RESET); //**RST LOW (Reset)
 
-    HAL_Delay(1);
+    HAL_Delay(1);	                                      //**Little delay after Reset
 
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_SET); // RESET HIGH
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_SET);   //**RST HIGH
 
     HAL_Delay(150);
 }
 
-void W5500_Write(uint16_t address, uint8_t block, uint8_t *data, uint16_t len)
+void W5500_Write(uint16_t address, uint8_t block, uint8_t *data, uint16_t size)
 {
     uint8_t header[3];
 
-    header[0] = (address >> 8) & 0xFF;
-    header[1] = address & 0xFF;
-    header[2] = block | 0x04;
+    header[0] = (address >> 8) & 0xFF;	//**MSB of address
+    header[1] = address & 0xFF;         //**LSB of address
+    header[2] = block | 0x04;           //**R/W select - Write 1 - Read 0
 
-    //**CS HIGH
+    //**CS HIGH (chip select)
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
 
-    HAL_SPI_Transmit(&hspi1, header, 3, 1000);
-    HAL_SPI_Transmit(&hspi1, data, len, 1000);
+    HAL_SPI_Transmit(&hspi1, header, 3, 1000);    //**first two bytes are address. then one byte is control byte
+    HAL_SPI_Transmit(&hspi1, data, size, 1000);   //**last byte is data
 
     //**CS LOW
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 }
 
-void W5500_Read(uint16_t address,
-                uint8_t block,
-                uint8_t *data,
-                uint16_t len)
+void W5500_Read(uint16_t address, uint8_t block, uint8_t *data, uint16_t size)
 {
     uint8_t header[3];
 
@@ -90,11 +101,13 @@ void W5500_Read(uint16_t address,
     header[1] = address & 0xFF;
     header[2] = block;
 
+    //**CS HIGH (chip select)
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
 
     HAL_SPI_Transmit(&hspi1, header, 3, 1000);
-    HAL_SPI_Receive(&hspi1, data, len, 1000);
+    HAL_SPI_Receive(&hspi1, data, size, 1000);
 
+    //**CS LOW
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 }
 
@@ -117,7 +130,7 @@ uint16_t W5500_Read16(uint16_t address)
     return ((uint16_t)data[0] << 8) | data[1];
 }
 
-uint8_t W5500_Send(uint8_t *data, uint16_t len)
+uint8_t W5500_Send(uint8_t *data, uint16_t size)
 {
     uint16_t txFreeSize;
     uint16_t txWritePointer;
@@ -140,16 +153,16 @@ uint8_t W5500_Send(uint8_t *data, uint16_t len)
         if(HAL_GetTick() - startTime > 1000)
             return 0;
 
-    } while(txFreeSize < len);
+    } while(txFreeSize < size);
 
     //**Read the 'write address' of TX Buffer
     txWritePointer = W5500_Read16(SN_TX_WR);
 
     //**Write data to the TX Buffer
-    W5500_Write(txWritePointer, SOCKET0_TX_BLOCK, data, len);
+    W5500_Write(txWritePointer, SOCKET0_TX_BLOCK, data, size);
 
     //**upload 'write address'
-    txWritePointer += len;
+    txWritePointer += size;
 
     W5500_Write16(SN_TX_WR, txWritePointer);
 
@@ -202,7 +215,7 @@ void W5500_OpenServer(void)
     {
         W5500_CheckSocket();
     }
-    while (socketStatus != 0x13);
+    while (socketStatus != SOCK_INIT);
 
     command = 0x02;
 
@@ -214,7 +227,7 @@ void W5500_OpenServer(void)
     {
         W5500_CheckSocket();
     }
-    while (socketStatus != 0x14);
+    while (socketStatus != SOCK_LISTEN);
 }
 
 void W5500_CheckSocket(void)
@@ -258,11 +271,11 @@ int main(void)
   //**Reset before starting
   W5500_Reset();
 
-  //**Network Configuration
-  W5500_NetworkConfig();
-
   //**Configure Socket 0
   W5500_SocketConfig();
+
+  //**Network Configuration
+  W5500_NetworkConfig();
 
   //**Open TCP Server
   W5500_OpenServer();
@@ -401,24 +414,25 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 }
 
-//**Network configuration
-void W5500_NetworkConfig(void)
-{
-	//**W5500_Write(uint16_t address, uint8_t block, uint8_t *data, uint16_t len)
-    W5500_Write(0x0001, 0x00, GATEWAY, 4);
-    W5500_Write(0x0005, 0x00, SUBNET, 4);
-    W5500_Write(0x0009, 0x00, MAC, 6);
-    W5500_Write(0x000F, 0x00, IP, 4);
-}
-
 //**Socket configuration
 void W5500_SocketConfig(void)
 {
     //**TCP Mode
-    W5500_Write(0x0000, SOCKET0_BLOCK, &mode, 1);
+    W5500_Write(0x0000, SOCKET0_BLOCK, &MODE, 1);
 
-    //**Port 5000
-    W5500_Write(0x0004, SOCKET0_BLOCK, port, 2);
+    //**Port 5000 - In case of Socket 0 Port = 5000(0x1388)
+    W5500_Write(0x0004, SOCKET0_BLOCK, PORT, 1);
+}
+
+
+//**Network configuration
+void W5500_NetworkConfig(void)
+{
+	//**BSB is 0x00 because of using common register
+    W5500_Write(0x0001, 0x00, GATEWAY, 4);
+    W5500_Write(0x0005, 0x00, SUBNET, 4);
+    W5500_Write(0x0009, 0x00, MAC, 6);
+    W5500_Write(0x000F, 0x00, IP, 4);
 }
 
 
