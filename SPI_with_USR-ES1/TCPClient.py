@@ -8,7 +8,7 @@ client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
 try:
     client.connect((HOST, PORT))
-    print("STM32 bağlantısı başarılı!\n")
+    print("STM32 connected successively!\n")
 
     buffer = ""
 
@@ -16,7 +16,7 @@ try:
         data = client.recv(1024)
 
         if not data:
-            print("Bağlantı kapandı.")
+            print("Connection closed.")
             break
 
         buffer += data.decode("utf-8")
@@ -26,7 +26,7 @@ try:
             print(line.strip())
 
 except ConnectionError as error:
-    print("Bağlantı hatası:", error)
+    print("Connection error:", error)
 
 finally:
     client.close()
